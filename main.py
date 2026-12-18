@@ -33,6 +33,10 @@ BITSET_MAX_CAPACITY = 4000000
 
 def mitm(items, capacity):
     """Exact meet in the middle. items: list of (w, v), all w <= capacity."""
+    # Heaviest first: the first half then prunes hardest during
+    # enumeration, and over-capacity codes are dropped as they form
+    # instead of after the full 2**(n/2) list is built.
+    items = sorted(items, reverse=True)
     total_v = 0
     for _, v in items:
         total_v += v
@@ -45,8 +49,8 @@ def mitm(items, capacity):
         codes = [0]
         for w, v in part:
             code = (w << shift) | v
-            codes += [c + code for c in codes]
-        halves.append([c for c in codes if c <= limit])
+            codes += [c + code for c in codes if c + code <= limit]
+        halves.append(codes)
     small, big = halves
     # Reduce the larger half to its Pareto frontier: sort by weight
     # (packed code order), keep codes whose value is a new maximum.
@@ -144,9 +148,18 @@ def branch_and_bound(items, capacity):
 
 def solve_instance(capacity, items):
     """items: list of (w, v) as read; returns the exact optimum value."""
-    fitting = [(w, v) for w, v in items if w <= capacity]
+    # Zero-weight items with positive value are always taken; keeping
+    # them out of `fitting` also avoids a division by zero below.
+    base = 0
+    fitting = []
+    for w, v in items:
+        if w == 0:
+            if v > 0 and capacity >= 0:
+                base += v
+        elif w <= capacity:
+            fitting.append((w, v))
     if not fitting:
-        return 0
+        return base
     total_w = 0
     total_v = 0
     ratio_min = None
@@ -155,6 +168,7 @@ def solve_instance(capacity, items):
     weight_gcd = 0
     first_w, first_v = fitting[0]
     identical = True
+    ceiling_like = True
     for w, v in fitting:
         total_w += w
         total_v += v
@@ -168,10 +182,12 @@ def solve_instance(capacity, items):
         weight_gcd = gcd(weight_gcd, w)
         if w != first_w or v != first_v:
             identical = False
+        if not 0 <= v - w <= 2:
+            ceiling_like = False
     if total_w <= capacity:
-        return total_v
+        return base + total_v
     if identical:
-        return min(len(fitting), capacity // first_w) * first_v
+        return base + min(len(fitting), capacity // first_w) * first_v
     if subset_sum:
         scaled = capacity // weight_gcd
         if scaled <= BITSET_MAX_CAPACITY:
@@ -179,25 +195,40 @@ def solve_instance(capacity, items):
             for w, _ in fitting:
                 bits |= bits << (w // weight_gcd)
             bits &= (1 << (scaled + 1)) - 1
-            return (bits.bit_length() - 1) * weight_gcd
-        return mitm(fitting, capacity)
+            return base + (bits.bit_length() - 1) * weight_gcd
+        return base + mitm(fitting, capacity)
     if ratio_max - ratio_min < RATIO_SPREAD_TIGHT and len(fitting) <= 30:
-        return mitm(fitting, capacity)
+        return base + mitm(fitting, capacity)
+    # Profit-ceiling instances (v - w in {0, 1, 2}) have a weak LP
+    # bound: branch and bound burns its whole node budget and falls
+    # back to meet in the middle anyway, so go there directly.
+    if ceiling_like:
+        return base + mitm(fitting, capacity)
     answer = branch_and_bound(fitting, capacity)
     if answer is None:
         answer = mitm(fitting, capacity)
-    return answer
+    return base + answer
 
 
 def solve(data):
-    numbers = list(map(int, data.split()))
-    if not numbers:
+    try:
+        numbers = list(map(int, data.removeprefix(b"\xef\xbb\xbf").split()))
+    except ValueError:
         return ""
+    if not numbers or numbers[0] <= 0:
+        return ""
+    numbers[0] = min(numbers[0], 100000)
     pos = 1
     out = []
-    for _ in range(numbers[0]):
+    for i in range(numbers[0]):
+        if pos + 1 >= len(numbers):
+            out.extend(["0"] * (numbers[0] - i))
+            break
         n, capacity = numbers[pos], numbers[pos + 1]
         pos += 2
+        if n < 0 or pos + 2 * n > len(numbers):
+            out.extend(["0"] * (numbers[0] - i))
+            break
         items = []
         for _ in range(n):
             items.append((numbers[pos], numbers[pos + 1]))
